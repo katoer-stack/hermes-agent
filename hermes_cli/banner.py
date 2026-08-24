@@ -336,10 +336,28 @@ def _check_via_local_git(repo_dir: Path) -> Optional[int]:
         # ref on a scoped fetch, so the ``HEAD..origin/main`` count below is
         # unaffected; the shallow path compares against FETCH_HEAD, which a
         # scoped fetch also updates.
-        fetch_args = ["git", "fetch", "origin", "main"]
+        #
+        # Mirror detection: when origin points at a third-party mirror (e.g.
+        # cnb.cool), its main may lag behind NousResearch/hermes-agent — and
+        # comparing against the mirror's stale tip makes a fully up-to-date
+        # checkout report a bogus "413 commits behind" that nudges the user
+        # into `hermes update` for no reason. Fetch the real upstream via
+        # HTTPS instead and use FETCH_HEAD as the comparison anchor (HTTPS
+        # fetches don't write a tracking ref). katoer 2026.08.24.
+        is_mirror = origin_url and "cnb.cool" in origin_url
+        if is_mirror:
+            fetch_args = [
+                "git", "fetch", "--quiet",
+                "https://github.com/NousResearch/hermes-agent.git", "main",
+            ]
+            compare_ref = "FETCH_HEAD"
+        else:
+            fetch_args = ["git", "fetch", "origin", "main"]
+            compare_ref = "origin/main"
         if is_shallow:
             fetch_args += ["--depth", "1"]
-        fetch_args.append("--quiet")
+            if not is_mirror:
+                fetch_args.append("--quiet")
         subprocess.run(
             fetch_args,
             capture_output=True, timeout=10,
@@ -347,6 +365,8 @@ def _check_via_local_git(repo_dir: Path) -> Optional[int]:
         )
     except Exception:
         pass  # Offline or timeout — use stale refs, that's fine
+        is_mirror = origin_url and "cnb.cool" in origin_url
+        compare_ref = "FETCH_HEAD" if is_mirror else "origin/main"
 
     if is_shallow:
         # No history to count across the shallow boundary. `origin/main` may not
@@ -370,7 +390,7 @@ def _check_via_local_git(repo_dir: Path) -> Optional[int]:
 
     try:
         result = subprocess.run(
-            ["git", "rev-list", "--count", "HEAD..origin/main"],
+            ["git", "rev-list", "--count", f"HEAD..{compare_ref}"],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=5,
             cwd=str(repo_dir),
