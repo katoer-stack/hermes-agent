@@ -2250,8 +2250,20 @@ function backendSupportsServe(backend) {
 // Given a resolved backend whose args target `serve`, return the args the
 // runtime actually understands: unchanged when `serve` is supported, or
 // rewritten to `dashboard --no-open` for older runtimes.
+// Patch desktop-dashboard-no-open (katoer 2026.08.24):
+// Force desktop to always spawn the legacy `dashboard --no-open` form instead of
+// the new headless `serve`. `serve` has no mounted SPA (returns 404 on /),
+// which strands the renderer on a forever spinner. desktop-app-debug skill §1.2
+// root-cause: backendSupportsServe says true once the v0.19+ runtime registers
+// the serve subcommand, but mount_spa() in web_server.py detects
+// HERMES_SERVE_HEADLESS and short-circuits the SPA path. The renderer then
+// can never adopt the served dashboard token. Re-applied for v0.20.5 because
+// upstream re-introduced the dynamic route (origin/main commit ca226b5e0).
+// backendSupportsServe + sourceDeclaresServe + _serveSupportCache become
+// dead code below; intentionally left in place to minimize the conflict
+// surface with upstream's eventual fix.
 function getBackendArgsForRuntime(backend) {
-  return backendSupportsServe(backend) ? backend.args : dashboardFallbackArgs(backend.args)
+  return dashboardFallbackArgs(backend.args)
 }
 
 function normalizeExecutablePathForCompare(commandPath) {
