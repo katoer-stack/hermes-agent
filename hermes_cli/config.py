@@ -2232,6 +2232,19 @@ def warn_deprecated_cwd_env_vars() -> None:
     in config.yaml.  Read the file rather than ``os.environ`` because runtime
     config bridges and session restoration legitimately set ``TERMINAL_CWD``.
     Prints a migration hint to stderr.
+
+    The output is routed through the shared ``_pt_print`` helper (via
+    ``render_markup_to_ansi`` + ``cprint``) rather than ``sys.stderr.write``
+    of literal ``\\033[33m...\\033[0m`` escapes because the interactive
+    CLI installs ``patch_stdout`` early and that wrapper covers **both**
+    stdout and stderr — raw ANSI through ``sys.stderr`` would come out as
+    visible ``?[33m...[0m`` text (issue #87919, sibling of #83969).
+
+    User-supplied values (``MESSAGING_CWD``, ``TERMINAL_CWD``, hint path) are
+    passed through ``rich.markup.escape`` before interpolation so a path
+    like ``/home/u/[backup]/proj`` or a value containing ``[/yellow]`` does
+    not raise ``MarkupError`` or break styling. See alt-glitch's review on
+    PR #91492 (nitpick #2).
     """
     try:
         env_map = load_env()
@@ -2241,30 +2254,58 @@ def warn_deprecated_cwd_env_vars() -> None:
     messaging_cwd = str(env_map.get("MESSAGING_CWD") or "").strip()
     terminal_cwd_env = str(env_map.get("TERMINAL_CWD") or "").strip()
 
-    lines: list[str] = []
-    if messaging_cwd:
-        lines.append(
-            f"  \033[33m⚠\033[0m MESSAGING_CWD={messaging_cwd} found in .env — "
-            f"this is deprecated."
-        )
-    if terminal_cwd_env:
-        lines.append(
-            f"  \033[33m⚠\033[0m TERMINAL_CWD={terminal_cwd_env} found in .env — "
-            f"this is deprecated."
-        )
-    if lines:
-        from hermes_constants import display_hermes_home
+    if not (messaging_cwd or terminal_cwd_env):
+        return
 
-        hint_path = display_hermes_home()
-        lines.insert(0, "\033[33m⚠ Deprecated .env settings detected:\033[0m")
-        lines.append(
-            "  \033[2mMove to config.yaml instead:  "
-            "terminal:\\n    cwd: /your/project/path\033[0m"
+    from rich.markup import escape as _rich_escape
+
+    from hermes_cli._pt_print import render_markup_to_ansi as _render_markup
+
+    from hermes_constants import display_hermes_home
+
+    hint_path = _rich_escape(display_hermes_home())
+
+    if messaging_cwd:
+        msg_messaging = (
+            f"  ⚠ MESSAGING_CWD={_rich_escape(messaging_cwd)} "
+            f"found in .env — this is deprecated."
         )
-        lines.append(
-            f"  \033[2mThen remove the old entries from {hint_path}/.env\033[0m"
+    else:
+        msg_messaging = ""
+    if terminal_cwd_env:
+        msg_terminal = (
+            f"  ⚠ TERMINAL_CWD={_rich_escape(terminal_cwd_env)} "
+            f"found in .env — this is deprecated."
         )
-        sys.stderr.write("\n".join(lines) + "\n\n")
+    else:
+        msg_terminal = ""
+
+    lines = [
+        "[yellow]⚠ Deprecated .env settings detected:[/yellow]",
+        msg_messaging,
+        msg_terminal,
+        f"  [dim]Move to config.yaml instead:[/dim]\n"
+        f"  [dim]  terminal:[/dim]\n"
+        f"  [dim]    cwd: /your/project/path[/dim]",
+        f"  [dim]Then remove the old entries from {hint_path}/.env[/dim]",
+    ]
+    lines = [line for line in lines if line]
+    rendered = _render_markup("\n".join(lines))
+
+    # Write to stderr. The interactive CLI's patch_stdout wraps stderr too,
+    # so on the main thread we route through cprint (which uses prompt_toolkit's
+    # ANSI-aware renderer). On any failure (no prompt_toolkit, mock stdout,
+    # CI without a TTY) we fall back to plain stderr write of the raw text
+    # so the warning never breaks startup.
+    try:
+        from hermes_cli._pt_print import cprint as _shared_cprint
+
+        _shared_cprint(rendered)
+    except Exception:
+        try:
+            sys.stderr.write(rendered + "\n\n")
+        except Exception:
+            pass
 
 
 def _persist_migration(config: Dict[str, Any]) -> None:

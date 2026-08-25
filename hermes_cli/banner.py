@@ -37,17 +37,17 @@ _RST = "\033[0m"
 
 
 def cprint(text: str):
-    """Print ANSI-colored text through prompt_toolkit's renderer."""
-    from prompt_toolkit import print_formatted_text as _pt_print
-    from prompt_toolkit.formatted_text import ANSI as _PT_ANSI
-    try:
-        _pt_print(_PT_ANSI(text))
-    except Exception:
-        # prompt_toolkit needs a real console. On Windows, a redirected or
-        # absent stdout (pythonw.exe, CI, `hermes ... > file`) raises
-        # NoConsoleScreenBufferError from its Win32Output — display helpers
-        # must never crash the caller over that, so degrade to plain print.
-        print(text)
+    """Print ANSI-colored text through prompt_toolkit's renderer.
+
+    Thin compatibility shim — the real implementation lives in
+    ``hermes_cli/_pt_print.py`` so this module can reuse it without
+    creating an import cycle (cli.py imports banner.py, not the other
+    way around). See that module's docstring for the full thread-routing
+    rationale.
+    """
+    from hermes_cli._pt_print import cprint as _shared_cprint
+
+    _shared_cprint(text)
 
 
 # =========================================================================
@@ -751,7 +751,18 @@ def _defer_update_notice(console: "Console", max_wait: float = 30.0) -> None:
             behind = _update_result
             if behind is None or behind == 0:
                 return
-            console.print(_format_update_notice(behind))
+            # Render Rich markup → ANSI escapes, then route through
+            # cprint (which delegates to the shared _pt_print helper).
+            # We can't call console.print(...) here because by the time
+            # the deferred thread wakes, the interactive CLI has
+            # installed patch_stdout, which strips ESC bytes from any
+            # raw ANSI written through stdout (issue #83969). See the
+            # helper docstring in hermes_cli/_pt_print.py for the full
+            # rationale and the cross-thread run_in_terminal routing.
+            from hermes_cli._pt_print import render_markup_to_ansi
+            ansi = render_markup_to_ansi(_format_update_notice(behind))
+            if ansi:
+                cprint(ansi)
         except Exception:
             pass  # never break the session over an update notice
 
